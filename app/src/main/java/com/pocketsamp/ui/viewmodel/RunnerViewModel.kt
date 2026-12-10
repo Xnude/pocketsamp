@@ -41,6 +41,13 @@ class RunnerViewModel : ViewModel() {
                     }
                 }
             }
+            viewModelScope.launch {
+                pm.progressFlow.collect { progress ->
+                    _uiState.update { current ->
+                        current.copy(installProgress = progress)
+                    }
+                }
+            }
         }
     }
 
@@ -133,7 +140,32 @@ class RunnerViewModel : ViewModel() {
             }
             val dir = File(currentDir)
             if (!dir.exists() || !dir.isDirectory) {
-                _uiState.update { it.copy(errorMessage = "Direktori server tidak valid atau tidak ditemukan.") }
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Folder server tidak bisa dibuka: $currentDir. " +
+                            "Folder di USB/flashdisk kadang tidak terbaca — pindahkan folder server " +
+                            "ke memori internal HP (mis. /storage/emulated/0/PocketSAMP/server) " +
+                            "lalu pilih folder itu."
+                    )
+                }
+                return
+            }
+            if (!File(dir, "server.cfg").exists()) {
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Folder ini tidak berisi server SA-MP: server.cfg tidak ditemukan " +
+                            "di $currentDir. Pilih folder yang berisi server.cfg dan samp03svr."
+                    )
+                }
+                return
+            }
+            if (!File(dir, "samp03svr").exists()) {
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Binary samp03svr tidak ditemukan di $currentDir. " +
+                            "Pastikan file server SA-MP lengkap di folder ini."
+                    )
+                }
                 return
             }
             viewModelScope.launch {
