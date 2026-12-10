@@ -2,6 +2,7 @@ package com.pocketsamp.data.repository
 
 import android.content.Context
 import android.os.Build
+import com.pocketsamp.data.model.InstallProgress
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -148,13 +149,58 @@ class AssetManagerHelper(private val context: Context) {
         return mysqlSystemDb.exists() && mysqlSystemDb.isDirectory
     }
 
-    fun makeExecutables() {
-        nativeBinDir.listFiles()?.forEach { it.setExecutable(true, false) }
-        boxRunnerDir.listFiles()?.forEach { it.setExecutable(true, false) }
-        getLdLinuxBinary()?.setExecutable(true, false)
+    /**
+     * Buat file bisa dieksekusi dengan cara yang paling bisa diandalkan di Android.
+     * File.setExecutable() saja kadang gagal diam-diam, jadi pakai Os.chmod (syscall
+     * langsung) + perintah chmod sebagai cadangan, lalu verifikasi hasilnya.
+     * @return true kalau file akhirnya bisa dieksekusi.
+     */
+    fun ensureExecutable(file: File): Boolean {
+        if (!file.exists()) return false
+        // 1. chmod langsung via syscall (paling bisa diandalkan)
+        try {
+            android.system.Os.chmod(file.absolutePath, 0b111101101) // 0755
+        } catch (_: Exception) {
+        }
+        // 2. Cadangan: File.setExecutable
+        try {
+            file.setExecutable(true, false)
+        } catch (_: Exception) {
+        }
+        // 3. Cadangan: perintah chmod di shell
+        if (!file.canExecute()) {
+            try {
+                Runtime.getRuntime().exec(arrayOf("chmod", "755", file.absolutePath)).waitFor()
+            } catch (_: Exception) {
+            }
+        }
+        return file.canExecute()
     }
 
-    fun extractAssetsIfNeeded(onProgress: (String) -> Unit = {}) {
+    /** Mode file dalam bentuk oktal (mis. "755"), untuk keperluan log diagnosis. */
+    fun fileModeOctal(file: File): String {
+        return try {
+            val mode = android.system.Os.stat(file.absolutePath).mode
+            Integer.toOctalString(mode and 0b111111111)
+        } catch (_: Exception) {
+            "?"
+        }
+    }
+
+    fun makeExecutables() {
+        nativeBinDir.listFiles()?.forEach { ensureExecutable(it) }
+        boxRunnerDir.listFiles()?.forEach { ensureExecutable(it) }
+        getLdLinuxBinary()?.let { ensureExecutable(it) }
+    }
+
+    /**
+     * Ekstrak semua aset kalau belum terpasang. Melaporkan progres instalasi
+     * (langkah 1..5 + persen) lewat onProgress, dan pesan log lewat onLog.
+     */
+    fun extractAssetsIfNeeded(
+        onLog: (String) -> Unit = {},
+        onProgress: (InstallProgress) -> Unit = {}
+    ) {
         val marker = File(filesDir, ".installed_v3")
         val mariadbdBin = File(nativeBinDir, "mariadbd")
         val boxBin = getBoxBinary()
@@ -165,66 +211,102 @@ class AssetManagerHelper(private val context: Context) {
 
         ensureDirectories()
         val assetManager = context.assets
+        val totalSteps = 5
 
-        // 1. Extract Box Runner (box64, box86, glibc_arm64, glibc_armhf directly into boxRunnerDir)
+        fun report(step: Int, label: String, fraction: Float) {
+            onProgress(
+                InstallProgress(
+                    isInstalling = true,
+                    currentStep = step,
+                    totalSteps = totalSteps,
+                    stepLabel = label,
+                    fraction = fraction.coerceIn(0f, 1f)
+                )
+            )
+        }
+
+        // 1. Extract Box Runner (box64, box86, glibc_arm64, glibc_armhf)
         try {
-            onProgress("Mengekstrak Box Runner translator...")
+            onLog("Mengekstrak Box Runner translator...")
+            report(1, "Mengekstrak Box Runner translator...", 0.02f)
             assetManager.open("box_runner.tar.gz").use { input ->
                 extractTarGz(input, boxRunnerDir)
             }
+            report(1, "Box Runner selesai.", 0.20f)
         } catch (e: Exception) {
-            onProgress("Gagal mengekstrak Box Runner: ${e.message}")
+            onLog("Gagal mengekstrak Box Runner: ${e.message}")
         }
 
         // 2. Extract Sysroot i386
         try {
-            onProgress("Mengekstrak runtime sysroot i386...")
+            onLog("Mengekstrak runtime sysroot i386...")
+            report(2, "Mengekstrak runtime sysroot i386...", 0.22f)
             assetManager.open("sysroot_i386.tar.gz").use { input ->
                 extractTarGz(input, filesDir)
             }
+            report(2, "Runtime sysroot selesai.", 0.40f)
         } catch (e: Exception) {
-            onProgress("Gagal mengekstrak sysroot: ${e.message}")
+            onLog("Gagal mengekstrak sysroot: ${e.message}")
         }
 
         // 3. Extract Web Stack (Lighttpd & phpMyAdmin)
         try {
-            onProgress("Mengekstrak web stack phpMyAdmin...")
+            onLog("Mengekstrak web stack phpMyAdmin...")
+            report(3, "Mengekstrak web stack phpMyAdmin...", 0.42f)
             assetManager.open("web_stack.tar.gz").use { input ->
                 extractTarGz(input, filesDir)
             }
+            report(3, "Web stack selesai.", 0.60f)
         } catch (e: Exception) {
-            onProgress("Gagal mengekstrak web stack: ${e.message}")
+            onLog("Gagal mengekstrak web stack: ${e.message}")
         }
 
         // 4. Extract Pre-initialized MariaDB System Data
         try {
             val mysqlDb = File(mariadbDataDir, "mysql")
             if (!mysqlDb.exists()) {
-                onProgress("Mengekstrak database sistem MariaDB...")
+                onLog("Mengekstrak database sistem MariaDB...")
+                report(4, "Mengekstrak database sistem MariaDB...", 0.62f)
                 assetManager.open("mariadb_data.tar.gz").use { input ->
                     extractTarGz(input, mariadbDir)
                 }
             }
+            report(4, "Database sistem selesai.", 0.80f)
         } catch (e: Exception) {
-            onProgress("Gagal mengekstrak database sistem: ${e.message}")
+            onLog("Gagal mengekstrak database sistem: ${e.message}")
         }
 
         // 5. Extract Native Stack according to ABI directly into nativeDir
         val nativeArchive = if (is64Bit) "native_arm64.tar.gz" else "native_armhf.tar.gz"
         val archSubdir = if (is64Bit) "arm64" else "armhf"
         try {
-            onProgress("Mengekstrak native binary ($archSubdir)...")
+            onLog("Mengekstrak native binary ($archSubdir)...")
+            report(5, "Mengekstrak native binary ($archSubdir)...", 0.82f)
             assetManager.open(nativeArchive).use { input ->
                 extractTarGz(input, nativeDir)
             }
+            report(5, "Native binary selesai.", 0.95f)
         } catch (e: Exception) {
-            onProgress("Gagal mengekstrak native binary: ${e.message}")
+            onLog("Gagal mengekstrak native binary: ${e.message}")
         }
 
+        report(5, "Menyiapkan konfigurasi...", 0.97f)
         generateConfigurations()
         makeExecutables()
+        // Verifikasi binary utama benar-benar bisa dieksekusi, catat modenya di log.
+        val okMaria = ensureExecutable(mariadbdBin)
+        onLog(
+            "[Instalasi] mariadbd: ada=${mariadbdBin.exists()} " +
+                "bisa-dieksekusi=$okMaria mode=${fileModeOctal(mariadbdBin)}"
+        )
+        val okBox = ensureExecutable(boxBin)
+        onLog(
+            "[Instalasi] ${boxBin.name}: ada=${boxBin.exists()} " +
+                "bisa-dieksekusi=$okBox mode=${fileModeOctal(boxBin)}"
+        )
         marker.writeText("installed_v3")
-        onProgress("Ekstraksi aset selesai.")
+        onProgress(InstallProgress(isInstalling = false, currentStep = totalSteps, totalSteps = totalSteps, stepLabel = "Instalasi selesai.", fraction = 1f))
+        onLog("Ekstraksi aset selesai.")
     }
 
     fun extractTarGz(inputStream: InputStream, destDir: File) {
@@ -249,7 +331,7 @@ class AssetManagerHelper(private val context: Context) {
                             tarIn.copyTo(out)
                         }
                         if ((entry.mode and 0b001000000 != 0) || outputFile.parentFile?.name == "bin") {
-                            outputFile.setExecutable(true, false)
+                            ensureExecutable(outputFile)
                         }
                     }
                     entry = tarIn.nextEntry
