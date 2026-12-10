@@ -42,7 +42,10 @@ class RunnerService : Service() {
         acquireLocks()
 
         serviceScope.launch {
-            assetHelper.extractAssetsIfNeeded { processManager.emitLog(it) }
+            assetHelper.extractAssetsIfNeeded(
+                onLog = { processManager.emitLog(it) },
+                onProgress = { processManager.emitProgress(it) }
+            )
         }
     }
 
