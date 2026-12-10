@@ -24,6 +24,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -112,6 +113,57 @@ fun DashboardScreen(
                             modifier = Modifier.padding(12.dp),
                             fontSize = 14.sp
                         )
+                    }
+                }
+            }
+
+            // Progres instalasi (muncul saat ekstraksi aset berjalan)
+            if (uiState.installProgress.isInstalling) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = DarkSurface),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Menginstal PocketSAMP...",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 16.sp,
+                                    color = PrimaryBlue
+                                )
+                                Text(
+                                    text = "${(uiState.installProgress.fraction * 100).toInt()}%",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = TextPrimary
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LinearProgressIndicator(
+                                progress = { uiState.installProgress.fraction },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = PrimaryBlue,
+                                trackColor = DarkSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Langkah ${uiState.installProgress.currentStep}/${uiState.installProgress.totalSteps}: ${uiState.installProgress.stepLabel}",
+                                fontSize = 13.sp,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Jangan tutup aplikasi selama instalasi.",
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                        }
                     }
                 }
             }
