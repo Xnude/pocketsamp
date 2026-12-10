@@ -1,6 +1,6 @@
 package com.pocketsamp.data.repository
 
-import com.pocketsamp.data.model.ProcessState
+import com.pocketsamp.data.model.InstallProgress
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -24,24 +24,58 @@ class ProcessManager(private val assetHelper: AssetManagerHelper) {
     private val _logFlow = MutableSharedFlow<String>(replay = 50)
     val logFlow: SharedFlow<String> = _logFlow.asSharedFlow()
 
+    private val _progressFlow = MutableSharedFlow<InstallProgress>(replay = 1)
+    val progressFlow: SharedFlow<InstallProgress> = _progressFlow.asSharedFlow()
+
     fun emitLog(message: String) {
         scope.launch {
             _logFlow.emit(message)
         }
     }
 
+    fun emitProgress(progress: InstallProgress) {
+        scope.launch {
+            _progressFlow.emit(progress)
+        }
+    }
+
+    /** Jalankan instalasi/ekstraksi sambil meneruskan progres ke UI. */
+    private fun extractWithProgress() {
+        assetHelper.extractAssetsIfNeeded(
+            onLog = { emitLog(it) },
+            onProgress = { emitProgress(it) }
+        )
+    }
+
+    /**
+     * Pastikan binary bisa dijalankan. Kalau Android menolak mengeksekusi
+     * (error=13 Permission denied) padahal file ada, beri pesan yang jelas.
+     */
+    private fun requireExecutable(bin: File, label: String) {
+        if (!bin.exists()) {
+            throw IllegalStateException("Binary $label tidak ditemukan di ${bin.absolutePath}")
+        }
+        val ok = assetHelper.ensureExecutable(bin)
+        emitLog("[Izin] $label: mode=${assetHelper.fileModeOctal(bin)} bisa-dieksekusi=$ok")
+        if (!ok) {
+            throw IllegalStateException(
+                "Binary $label tidak bisa dijalankan (Permission denied). " +
+                    "File ada di ${bin.absolutePath} tapi Android menolak mengeksekusinya. " +
+                    "Coba: Pengaturan > Aplikasi > PocketSAMP > Penyimpanan > Hapus data, " +
+                    "lalu buka lagi aplikasinya."
+            )
+        }
+    }
+
     suspend fun startDatabase(): Result<Unit> {
         return runCatching {
-            assetHelper.extractAssetsIfNeeded { emitLog(it) }
+            extractWithProgress()
             assetHelper.generateConfigurations()
             assetHelper.makeExecutables()
 
             // Start MariaDB Daemon
             val mariadbdBin = File(assetHelper.nativeBinDir, "mariadbd")
-            if (!mariadbdBin.exists()) {
-                throw IllegalStateException("Binary mariadbd tidak ditemukan di ${mariadbdBin.absolutePath}")
-            }
-            mariadbdBin.setExecutable(true, false)
+            requireExecutable(mariadbdBin, "mariadbd")
 
             val pbMaria = ProcessBuilder(
                 mariadbdBin.absolutePath,
@@ -63,6 +97,7 @@ class ProcessManager(private val assetHelper: AssetManagerHelper) {
 
             // Start Lighttpd
             val lighttpdBin = File(assetHelper.nativeBinDir, "lighttpd")
+            requireExecutable(lighttpdBin, "lighttpd")
             val pbLighttpd = ProcessBuilder(
                 lighttpdBin.absolutePath,
                 "-D",
@@ -100,30 +135,27 @@ class ProcessManager(private val assetHelper: AssetManagerHelper) {
 
     suspend fun startServer(serverDir: File): Result<Unit> {
         return runCatching {
-            assetHelper.extractAssetsIfNeeded { emitLog(it) }
+            extractWithProgress()
             val serverCfg = File(serverDir, "server.cfg")
             if (!serverCfg.exists()) {
-                throw IllegalStateException("File server.cfg tidak ditemukan di ${serverDir.absolutePath}")
+                throw IllegalStateException(
+                    "File server.cfg tidak ditemukan di ${serverDir.absolutePath}. " +
+                        "Pilih folder server SA-MP yang berisi server.cfg dan samp03svr."
+                )
             }
 
             // Thermal protection: Ensure sleep 5 is configured to prevent 100% CPU lock
             ensureOptimalSleepConfig(serverCfg)
 
             val sampBin = File(serverDir, "samp03svr")
-            if (!sampBin.exists()) {
-                throw IllegalStateException("Binary samp03svr tidak ditemukan di ${serverDir.absolutePath}")
-            }
-            sampBin.setExecutable(true, false)
+            requireExecutable(sampBin, "samp03svr")
 
             val boxBin = assetHelper.getBoxBinary()
-            if (!boxBin.exists()) {
-                throw IllegalStateException("Binary translator ${boxBin.name} tidak ditemukan di ${boxBin.absolutePath}")
-            }
-            boxBin.setExecutable(true, false)
+            requireExecutable(boxBin, boxBin.name)
 
             val ldLinux = assetHelper.getLdLinuxBinary()
             val command = if (ldLinux != null && ldLinux.exists()) {
-                ldLinux.setExecutable(true, false)
+                requireExecutable(ldLinux, "ld-linux")
                 listOf(
                     ldLinux.absolutePath,
                     "--library-path",
