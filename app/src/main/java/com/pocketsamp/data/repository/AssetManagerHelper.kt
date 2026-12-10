@@ -256,6 +256,12 @@ class AssetManagerHelper(private val context: Context) {
             assetManager.open("web_stack.tar.gz").use { input ->
                 extractTarGz(input, filesDir)
             }
+            // Arsip berisi folder web_stack/, padahal lighttpd serve dari web/.
+            // Pindahkan supaya phpMyAdmin ketemu di web/www/.
+            val webStackDir = File(filesDir, "web_stack")
+            if (webStackDir.exists() && !webDir.exists()) {
+                webStackDir.renameTo(webDir)
+            }
             report(3, "Web stack selesai.", 0.60f)
         } catch (e: Exception) {
             onLog("Gagal mengekstrak web stack: ${e.message}")
